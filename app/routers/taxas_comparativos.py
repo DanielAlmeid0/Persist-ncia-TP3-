@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import Field, ValidationError, model_validator
 from pymongo.errors import BulkWriteError, DuplicateKeyError
+from typing import Literal
 
 from app.database import db
 from app.models.schemas import (
@@ -241,6 +242,14 @@ def listar_taxas(
     ano_referencia: int | None = Query(default=None, ge=1900, le=2100),
     localizacao: Localizacao | None = None,
     dependencia_administrativa: DependenciaAdministrativa | None = None,
+    ordenar_por: Literal[
+        "ano_referencia",
+        "municipio_codigo_ibge",
+        "localizacao",
+        "dependencia_administrativa",
+    ] = "ano_referencia",
+    ordem: Literal["asc", "desc"] = "asc",
+    pular: int = Query(default=0, ge=0),
     limite: int = Query(default=100, ge=1, le=1000),
 ):
     filtro = {}
@@ -257,13 +266,19 @@ def listar_taxas(
     if dependencia_administrativa is not None:
         filtro["dependencia_administrativa"] = dependencia_administrativa
 
-    documentos = db["taxas_tdi"].find(filtro).limit(limite)
+    direcao = 1 if ordem == "asc" else -1
+    documentos = (
+        db["taxas_tdi"]
+        .find(filtro)
+        .sort(ordenar_por, direcao)
+        .skip(pular)
+        .limit(limite)
+    )
 
     return [
         converter_resposta(TaxaTDIResponse, documento)
         for documento in documentos
     ]
-
 
 @router_taxas.get(
     "/{id}",
