@@ -1,7 +1,7 @@
 
-from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import model_validator
-from pymongo.errors import DuplicateKeyError
+from fastapi import APIRouter, HTTPException, Query, Response, status
+from pydantic import Field, model_validator
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.database import db
 from app.models.schemas import (
@@ -25,6 +25,8 @@ from app.routers.principais import (
 
 router_taxas = APIRouter(prefix="/taxas-tdi", tags=["taxas_tdi"])
 
+class TaxasLote(ModeloBase):
+    taxas: list[TaxaTDICreate] = Field(min_length=1, max_length=1000)
 
 class TaxaTDIPatch(ModeloBase):
     ensino_fundamental: EnsinoFundamental | None = None
@@ -73,6 +75,23 @@ def validar_municipio_existe(codigo: int):
         )
 
     return municipio
+
+def validar_municipios_existem(codigos: list[int]):
+    """Rejeita a requisição se algum código IBGE não existir em municipios."""
+    existentes = set(
+        db["municipios"].distinct(
+            "codigo_ibge",
+            {"codigo_ibge": {"$in": list(codigos)}},
+        )
+    )
+
+    inexistentes = sorted(set(codigos) - existentes)
+
+    if inexistentes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Municípios inexistentes: {inexistentes}",
+        )
 
 
 def recalcular_contadores_municipio(codigo: int):
@@ -139,6 +158,39 @@ def criar_taxa(payload: TaxaTDICreate):
     criado = db["taxas_tdi"].find_one({"_id": resultado.inserted_id})
     return converter_resposta(TaxaTDIResponse, criado)
 
+@router_taxas.post("/lote", status_code=status.HTTP_201_CREATED)
+def criar_taxas_em_lote(payload: TaxasLote):
+    chaves = [chave_taxa(taxa) for taxa in payload.taxas]
+
+    if len(chaves) != len(set(chaves)):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="O lote contém taxas repetidas.",
+        )
+
+    codigos = {taxa.municipio_codigo_ibge for taxa in payload.taxas}
+    validar_municipios_existem(sorted(codigos))
+
+    documentos = [montar_documento_taxa(taxa) for taxa in payload.taxas]
+
+    try:
+        resultado = db["taxas_tdi"].insert_many(documentos, ordered=False)
+    except BulkWriteError as erro:
+        inseridas = erro.details.get("nInserted", 0)
+        atualizar_contadores(codigos)
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{inseridas} de {len(documentos)} taxas foram inseridas. "
+                "As demais já existiam (mesmo município, ano, "
+                "localização e dependência)."
+            ),
+        )
+
+    atualizar_contadores(codigos)
+
+    return {"inseridas": len(resultado.inserted_ids)}
 
 @router_taxas.get(
     "",
@@ -269,3 +321,36 @@ def atualizar_taxa(id: str, payload: TaxaTDIPatch):
 
     atualizado = db["taxas_tdi"].find_one({"_id": documento["_id"]})
     return converter_resposta(TaxaTDIResponse, atualizado)
+
+@router_taxas.delete("/lote")
+def excluir_taxas_em_lote(
+    municipio_codigo_ibge: int = Query(ge=1000000, le=9999999),
+    ano_referencia: int = Query(ge=1900, le=2100),
+):
+    resultado = db["taxas_tdi"].delete_many(
+        {
+            "municipio_codigo_ibge": municipio_codigo_ibge,
+            "ano_referencia": ano_referencia,
+        }
+    )
+
+    if resultado.deleted_count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Nenhuma taxa encontrada para esse município e ano.",
+        )
+
+    atualizar_contadores({municipio_codigo_ibge})
+
+    return {"removidas": resultado.deleted_count}
+
+
+@router_taxas.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_taxa(id: str):
+    documento = obter_documento(db["taxas_tdi"], id)
+
+    db["taxas_tdi"].delete_one({"_id": documento["_id"]})
+
+    atualizar_contadores({documento["municipio_codigo_ibge"]})
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
