@@ -1,6 +1,6 @@
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.database import db
@@ -11,6 +11,7 @@ from app.models.schemas import (
     EnsinoFundamental,
     EnsinoMedio,
     FonteTDI,
+    IndicadorComparativo,
     Localizacao,
     ModeloBase,
     TaxaTDICreate,
@@ -35,6 +36,8 @@ class TaxaTDIPatch(ModeloBase):
     ensino_medio: EnsinoMedio | None = None
     fonte: FonteTDI | None = None
 
+
+
     @model_validator(mode="after")
     def validar_patch(self):
         if not self.model_fields_set:
@@ -44,6 +47,38 @@ class TaxaTDIPatch(ModeloBase):
             raise ValueError("Os campos informados não podem ser nulos.")
 
         return self
+
+class ComparativoPatch(ModeloBase):
+    nome: str | None = Field(default=None, min_length=2, max_length=120)
+    descricao: str | None = Field(default=None, min_length=2, max_length=2000)
+    municipios_codigos: list[int] | None = Field(default=None, min_length=1)
+    ano_inicio: int | None = Field(default=None, ge=1900, le=2100)
+    ano_fim: int | None = Field(default=None, ge=1900, le=2100)
+    localizacao: Localizacao | None = None
+    dependencia_administrativa: DependenciaAdministrativa | None = None
+    indicador: IndicadorComparativo | None = None
+
+    @model_validator(mode="after")
+    def validar_patch(self):
+        if not self.model_fields_set:
+            raise ValueError("Informe pelo menos um campo para atualizar.")
+
+        if any(getattr(self, campo) is None for campo in self.model_fields_set):
+            raise ValueError("Os campos informados não podem ser nulos.")
+
+        return self
+
+
+CAMPOS_EDITAVEIS_COMPARATIVO = (
+    "nome",
+    "descricao",
+    "municipios_codigos",
+    "ano_inicio",
+    "ano_fim",
+    "localizacao",
+    "dependencia_administrativa",
+    "indicador",
+)
 
 
 def chave_taxa(taxa: TaxaTDICreate) -> tuple:
@@ -357,6 +392,8 @@ def excluir_taxa(id: str):
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+
 @router_comparativos.post(
     "",
     response_model=ComparativoResponse,
@@ -367,8 +404,6 @@ def criar_comparativo(payload: ComparativoCreate):
 
     documento = payload.model_dump()
 
-    # criado_em é a data usada nas consultas por intervalo de datas;
-    # por isso é sempre do sistema, nunca do cliente.
     momento = agora()
     documento["criado_em"] = momento
     documento["atualizado_em"] = momento
@@ -395,3 +430,62 @@ def listar_comparativos(
 def buscar_comparativo(id: str):
     documento = obter_documento(db["comparativos"], id)
     return converter_resposta(ComparativoResponse, documento)
+
+@router_comparativos.put("/{id}", response_model=ComparativoResponse)
+def substituir_comparativo(id: str, payload: ComparativoCreate):
+    documento = obter_documento(db["comparativos"], id)
+
+    validar_municipios_existem(payload.municipios_codigos)
+
+    novos = {
+        campo: getattr(payload, campo)
+        for campo in CAMPOS_EDITAVEIS_COMPARATIVO
+    }
+    novos["atualizado_em"] = agora()
+
+    db["comparativos"].update_one(
+        {"_id": documento["_id"]},
+        {"$set": novos},
+    )
+
+    atualizado = db["comparativos"].find_one({"_id": documento["_id"]})
+    return converter_resposta(ComparativoResponse, atualizado)
+
+
+@router_comparativos.patch("/{id}", response_model=ComparativoResponse)
+def atualizar_comparativo(id: str, payload: ComparativoPatch):
+    documento = obter_documento(db["comparativos"], id)
+
+    # Combina os dados atuais com as alterações e valida o conjunto,
+    # para pegar casos como mudar só o ano_fim para antes do ano_inicio.
+    combinado = {
+        campo: documento[campo]
+        for campo in CAMPOS_EDITAVEIS_COMPARATIVO
+    }
+    combinado.update(payload.model_dump(exclude_unset=True))
+
+    validado = validar_comparativo_completo(combinado)
+    validar_municipios_existem(validado.municipios_codigos)
+
+    novos = {
+        campo: getattr(validado, campo)
+        for campo in CAMPOS_EDITAVEIS_COMPARATIVO
+    }
+    novos["atualizado_em"] = agora()
+
+    db["comparativos"].update_one(
+        {"_id": documento["_id"]},
+        {"$set": novos},
+    )
+
+    atualizado = db["comparativos"].find_one({"_id": documento["_id"]})
+    return converter_resposta(ComparativoResponse, atualizado)
+
+
+@router_comparativos.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_comparativo(id: str):
+    documento = obter_documento(db["comparativos"], id)
+
+    db["comparativos"].delete_one({"_id": documento["_id"]})
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
