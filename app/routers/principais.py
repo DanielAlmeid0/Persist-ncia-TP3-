@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -426,14 +427,24 @@ def criar_uf(payload: UFCreate):
     return converter_resposta(UFResponse, criado)
 
 
-@router.get("/ufs", response_model=list[UFResponse])
-def listar_ufs(
+@router.get("/regioes", response_model=list[RegiaoResponse])
+def listar_regioes(
+    ordenar_por: Literal["codigo", "nome"] = "codigo",
+    ordem: Literal["asc", "desc"] = "asc",
+    pular: int = Query(default=0, ge=0),
     limite: int = Query(default=100, ge=1, le=1000),
 ):
-    documentos = db["ufs"].find().limit(limite)
+    direcao = 1 if ordem == "asc" else -1
+    documentos = (
+        db["regioes"]
+        .find()
+        .sort(ordenar_por, direcao)
+        .skip(pular)
+        .limit(limite)
+    )
 
     return [
-        converter_resposta(UFResponse, documento)
+        converter_resposta(RegiaoResponse, documento)
         for documento in documentos
     ]
 
