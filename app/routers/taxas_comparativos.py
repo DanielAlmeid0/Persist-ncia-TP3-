@@ -1,10 +1,16 @@
+
 from fastapi import APIRouter, HTTPException, Query, status
+from pydantic import model_validator
 from pymongo.errors import DuplicateKeyError
 
 from app.database import db
 from app.models.schemas import (
     DependenciaAdministrativa,
+    EnsinoFundamental,
+    EnsinoMedio,
+    FonteTDI,
     Localizacao,
+    ModeloBase,
     TaxaTDICreate,
     TaxaTDIResponse,
 )
@@ -20,8 +26,34 @@ from app.routers.principais import (
 router_taxas = APIRouter(prefix="/taxas-tdi", tags=["taxas_tdi"])
 
 
-def montar_documento_taxa(taxa: TaxaTDICreate) -> dict:
+class TaxaTDIPatch(ModeloBase):
+    ensino_fundamental: EnsinoFundamental | None = None
+    ensino_medio: EnsinoMedio | None = None
+    fonte: FonteTDI | None = None
+
+    @model_validator(mode="after")
+    def validar_patch(self):
+        if not self.model_fields_set:
+            raise ValueError("Informe pelo menos um campo para atualizar.")
+
+        if any(getattr(self, campo) is None for campo in self.model_fields_set):
+            raise ValueError("Os campos informados não podem ser nulos.")
+
+        return self
+
+
+def chave_taxa(taxa: TaxaTDICreate) -> tuple:
    
+    return (
+        taxa.municipio_codigo_ibge,
+        taxa.ano_referencia,
+        taxa.localizacao,
+        taxa.dependencia_administrativa,
+    )
+
+
+def montar_documento_taxa(taxa: TaxaTDICreate) -> dict:
+    
     documento = taxa.model_dump(exclude_none=True)
 
     momento = agora()
@@ -152,3 +184,88 @@ def listar_taxas(
 def buscar_taxa(id: str):
     documento = obter_documento(db["taxas_tdi"], id)
     return converter_resposta(TaxaTDIResponse, documento)
+
+
+@router_taxas.put(
+    "/{id}",
+    response_model=TaxaTDIResponse,
+    response_model_exclude_none=True,
+)
+def substituir_taxa(id: str, payload: TaxaTDICreate):
+    documento = obter_documento(db["taxas_tdi"], id)
+
+    chave_atual = (
+        documento["municipio_codigo_ibge"],
+        documento["ano_referencia"],
+        documento["localizacao"],
+        documento["dependencia_administrativa"],
+    )
+
+    if chave_taxa(payload) != chave_atual:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Município, ano, localização e dependência "
+                "administrativa são imutáveis."
+            ),
+        )
+
+    novo = payload.model_dump(exclude_none=True)
+
+    db["taxas_tdi"].update_one(
+        {"_id": documento["_id"]},
+        {
+            "$set": {
+                "ensino_fundamental": novo["ensino_fundamental"],
+                "ensino_medio": novo["ensino_medio"],
+                "fonte": novo["fonte"],
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    atualizado = db["taxas_tdi"].find_one({"_id": documento["_id"]})
+    return converter_resposta(TaxaTDIResponse, atualizado)
+
+
+@router_taxas.patch(
+    "/{id}",
+    response_model=TaxaTDIResponse,
+    response_model_exclude_none=True,
+)
+def atualizar_taxa(id: str, payload: TaxaTDIPatch):
+    documento = obter_documento(db["taxas_tdi"], id)
+
+    alteracoes = {}
+
+    # Atualiza só os subcampos informados, sem apagar os demais.
+    if payload.ensino_fundamental is not None:
+        for campo, valor in payload.ensino_fundamental.model_dump(
+            exclude_none=True
+        ).items():
+            alteracoes[f"ensino_fundamental.{campo}"] = valor
+
+    if payload.ensino_medio is not None:
+        for campo, valor in payload.ensino_medio.model_dump(
+            exclude_none=True
+        ).items():
+            alteracoes[f"ensino_medio.{campo}"] = valor
+
+    if payload.fonte is not None:
+        alteracoes["fonte"] = payload.fonte.model_dump()
+
+    if not alteracoes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Nenhum valor informado para atualizar.",
+        )
+
+    alteracoes["atualizado_em"] = agora()
+
+    db["taxas_tdi"].update_one(
+        {"_id": documento["_id"]},
+        {"$set": alteracoes},
+    )
+
+    atualizado = db["taxas_tdi"].find_one({"_id": documento["_id"]})
+    return converter_resposta(TaxaTDIResponse, atualizado)
