@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app.routers.principais import router as principais_router
+from app.routers.taxas_comparativos import router_taxas
 
 
 app = FastAPI(
@@ -13,6 +14,7 @@ app = FastAPI(
 )
 
 app.include_router(principais_router)
+app.include_router(router_taxas)
 
 
 @app.get("/", tags=["Geral"])
