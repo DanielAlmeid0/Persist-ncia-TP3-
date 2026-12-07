@@ -431,9 +431,21 @@ def criar_comparativo(payload: ComparativoCreate):
 
 @router_comparativos.get("", response_model=list[ComparativoResponse])
 def listar_comparativos(
+    ordenar_por: Literal[
+        "nome", "ano_inicio", "ano_fim", "criado_em", "atualizado_em"
+    ] = "criado_em",
+    ordem: Literal["asc", "desc"] = "desc",
+    pular: int = Query(default=0, ge=0),
     limite: int = Query(default=100, ge=1, le=1000),
 ):
-    documentos = db["comparativos"].find().limit(limite)
+    direcao = 1 if ordem == "asc" else -1
+    documentos = (
+        db["comparativos"]
+        .find()
+        .sort(ordenar_por, direcao)
+        .skip(pular)
+        .limit(limite)
+    )
 
     return [
         converter_resposta(ComparativoResponse, documento)
