@@ -609,9 +609,21 @@ def criar_municipio(payload: MunicipioCreate):
 
 @router.get("/municipios", response_model=list[MunicipioResponse])
 def listar_municipios(
+    ordenar_por: Literal[
+        "codigo_ibge", "nome", "uf_sigla", "uf_codigo_ibge", "regiao_nome"
+    ] = "codigo_ibge",
+    ordem: Literal["asc", "desc"] = "asc",
+    pular: int = Query(default=0, ge=0),
     limite: int = Query(default=100, ge=1, le=1000),
 ):
-    documentos = db["municipios"].find().limit(limite)
+    direcao = 1 if ordem == "asc" else -1
+    documentos = (
+        db["municipios"]
+        .find()
+        .sort(ordenar_por, direcao)
+        .skip(pular)
+        .limit(limite)
+    )
 
     return [
         converter_resposta(MunicipioResponse, documento)
