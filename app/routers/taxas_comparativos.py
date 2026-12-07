@@ -5,6 +5,8 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.database import db
 from app.models.schemas import (
+    ComparativoCreate,
+    ComparativoResponse,
     DependenciaAdministrativa,
     EnsinoFundamental,
     EnsinoMedio,
@@ -24,7 +26,7 @@ from app.routers.principais import (
 
 
 router_taxas = APIRouter(prefix="/taxas-tdi", tags=["taxas_tdi"])
-
+router_comparativos = APIRouter(prefix="/comparativos", tags=["comparativos"])
 class TaxasLote(ModeloBase):
     taxas: list[TaxaTDICreate] = Field(min_length=1, max_length=1000)
 
@@ -354,3 +356,42 @@ def excluir_taxa(id: str):
     atualizar_contadores({documento["municipio_codigo_ibge"]})
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+@router_comparativos.post(
+    "",
+    response_model=ComparativoResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def criar_comparativo(payload: ComparativoCreate):
+    validar_municipios_existem(payload.municipios_codigos)
+
+    documento = payload.model_dump()
+
+    # criado_em é a data usada nas consultas por intervalo de datas;
+    # por isso é sempre do sistema, nunca do cliente.
+    momento = agora()
+    documento["criado_em"] = momento
+    documento["atualizado_em"] = momento
+
+    resultado = db["comparativos"].insert_one(documento)
+
+    criado = db["comparativos"].find_one({"_id": resultado.inserted_id})
+    return converter_resposta(ComparativoResponse, criado)
+
+
+@router_comparativos.get("", response_model=list[ComparativoResponse])
+def listar_comparativos(
+    limite: int = Query(default=100, ge=1, le=1000),
+):
+    documentos = db["comparativos"].find().limit(limite)
+
+    return [
+        converter_resposta(ComparativoResponse, documento)
+        for documento in documentos
+    ]
+
+
+@router_comparativos.get("/{id}", response_model=ComparativoResponse)
+def buscar_comparativo(id: str):
+    documento = obter_documento(db["comparativos"], id)
+    return converter_resposta(ComparativoResponse, documento)
