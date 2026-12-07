@@ -390,3 +390,307 @@ def excluir_regiao(id: str):
     db["regioes"].delete_one({"_id": documento["_id"]})
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+@router.post(
+    "/ufs",
+    response_model=UFResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def criar_uf(payload: UFCreate):
+    validar_relacao_uf_regiao(
+        payload.codigo_ibge,
+        payload.regiao_codigo,
+    )
+
+    documento = payload.model_dump()
+
+    documento.update({
+        "quantidade_municipios": 0,
+        "quantidade_registros_tdi": 0,
+        "anos_disponiveis": [],
+        "criado_em": agora(),
+        "atualizado_em": agora(),
+    })
+
+    try:
+        resultado = db["ufs"].insert_one(documento)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma UF com esse código IBGE.",
+        )
+
+    recalcular_contadores_regiao(payload.regiao_codigo)
+
+    criado = db["ufs"].find_one({"_id": resultado.inserted_id})
+    return converter_resposta(UFResponse, criado)
+
+
+@router.get("/ufs", response_model=list[UFResponse])
+def listar_ufs(
+    limite: int = Query(default=100, ge=1, le=1000),
+):
+    documentos = db["ufs"].find().limit(limite)
+
+    return [
+        converter_resposta(UFResponse, documento)
+        for documento in documentos
+    ]
+
+
+@router.get("/ufs/{id}", response_model=UFResponse)
+def buscar_uf(id: str):
+    documento = obter_documento(db["ufs"], id)
+    return converter_resposta(UFResponse, documento)
+
+
+@router.put("/ufs/{id}", response_model=UFResponse)
+def substituir_uf(id: str, payload: UFCreate):
+    documento = obter_documento(db["ufs"], id)
+
+    if payload.codigo_ibge != documento["codigo_ibge"]:
+        raise HTTPException(
+            status_code=409,
+            detail="O código IBGE da UF é imutável.",
+        )
+
+    validar_relacao_uf_regiao(
+        payload.codigo_ibge,
+        payload.regiao_codigo,
+    )
+
+    regiao_anterior = documento["regiao_codigo"]
+
+    db["ufs"].update_one(
+        {"_id": documento["_id"]},
+        {
+            "$set": {
+                "sigla": payload.sigla,
+                "nome": payload.nome,
+                "regiao_codigo": payload.regiao_codigo,
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    db["municipios"].update_many(
+        {"uf_codigo_ibge": payload.codigo_ibge},
+        {
+            "$set": {
+                "uf_sigla": payload.sigla,
+                "regiao_nome": db["regioes"].find_one(
+                    {"codigo": payload.regiao_codigo}
+                )["nome"],
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    recalcular_contadores_uf(payload.codigo_ibge)
+    recalcular_contadores_regiao(regiao_anterior)
+
+    if regiao_anterior != payload.regiao_codigo:
+        recalcular_contadores_regiao(payload.regiao_codigo)
+
+    atualizado = db["ufs"].find_one({"_id": documento["_id"]})
+    return converter_resposta(UFResponse, atualizado)
+
+
+@router.patch("/ufs/{id}", response_model=UFResponse)
+def atualizar_uf(id: str, payload: UFPatch):
+    documento = obter_documento(db["ufs"], id)
+    dados = payload.model_dump(exclude_unset=True)
+
+    codigo = documento["codigo_ibge"]
+    regiao_anterior = documento["regiao_codigo"]
+
+    nova_sigla = dados.get("sigla", documento["sigla"])
+    novo_nome = dados.get("nome", documento["nome"])
+    nova_regiao = dados.get("regiao_codigo", regiao_anterior)
+
+    validar_relacao_uf_regiao(codigo, nova_regiao)
+
+    regiao = validar_regiao(nova_regiao)
+
+    db["ufs"].update_one(
+        {"_id": documento["_id"]},
+        {
+            "$set": {
+                "sigla": nova_sigla,
+                "nome": novo_nome,
+                "regiao_codigo": nova_regiao,
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    db["municipios"].update_many(
+        {"uf_codigo_ibge": codigo},
+        {
+            "$set": {
+                "uf_sigla": nova_sigla,
+                "regiao_nome": regiao["nome"],
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    recalcular_contadores_uf(codigo)
+    recalcular_contadores_regiao(regiao_anterior)
+
+    if regiao_anterior != nova_regiao:
+        recalcular_contadores_regiao(nova_regiao)
+
+    atualizado = db["ufs"].find_one({"_id": documento["_id"]})
+    return converter_resposta(UFResponse, atualizado)
+
+
+@router.delete("/ufs/{id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_uf(id: str):
+    documento = obter_documento(db["ufs"], id)
+
+    possui_municipios = db["municipios"].count_documents({
+        "uf_codigo_ibge": documento["codigo_ibge"]
+    })
+
+    if possui_municipios:
+        raise HTTPException(
+            status_code=409,
+            detail="Não é possível excluir uma UF que possui municípios vinculados.",
+        )
+
+    db["ufs"].delete_one({"_id": documento["_id"]})
+    recalcular_contadores_regiao(documento["regiao_codigo"])
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+@router.post(
+    "/municipios",
+    response_model=MunicipioResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def criar_municipio(payload: MunicipioCreate):
+    uf, regiao = validar_relacao_municipio_uf(payload)
+
+    documento = payload.model_dump()
+
+    documento.update({
+        "quantidade_registros_tdi": 0,
+        "anos_disponiveis": [],
+        "criado_em": agora(),
+        "atualizado_em": agora(),
+    })
+
+    try:
+        resultado = db["municipios"].insert_one(documento)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe um município com esse código IBGE.",
+        )
+
+    recalcular_contadores_uf(uf["codigo_ibge"])
+    recalcular_contadores_regiao(regiao["codigo"])
+
+    criado = db["municipios"].find_one({"_id": resultado.inserted_id})
+    return converter_resposta(MunicipioResponse, criado)
+
+
+@router.get("/municipios", response_model=list[MunicipioResponse])
+def listar_municipios(
+    limite: int = Query(default=100, ge=1, le=1000),
+):
+    documentos = db["municipios"].find().limit(limite)
+
+    return [
+        converter_resposta(MunicipioResponse, documento)
+        for documento in documentos
+    ]
+
+
+@router.get("/municipios/{id}", response_model=MunicipioResponse)
+def buscar_municipio(id: str):
+    documento = obter_documento(db["municipios"], id)
+    return converter_resposta(MunicipioResponse, documento)
+
+
+@router.put("/municipios/{id}", response_model=MunicipioResponse)
+def substituir_municipio(id: str, payload: MunicipioCreate):
+    documento = obter_documento(db["municipios"], id)
+
+    if payload.codigo_ibge != documento["codigo_ibge"]:
+        raise HTTPException(
+            status_code=409,
+            detail="O código IBGE do município é imutável.",
+        )
+
+    validar_relacao_municipio_uf(payload)
+
+    db["municipios"].update_one(
+        {"_id": documento["_id"]},
+        {
+            "$set": {
+                "nome": payload.nome,
+                "uf_codigo_ibge": payload.uf_codigo_ibge,
+                "uf_sigla": payload.uf_sigla,
+                "regiao_nome": payload.regiao_nome,
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    atualizado = db["municipios"].find_one({"_id": documento["_id"]})
+    return converter_resposta(MunicipioResponse, atualizado)
+
+
+@router.patch("/municipios/{id}", response_model=MunicipioResponse)
+def atualizar_municipio(id: str, payload: MunicipioPatch):
+    documento = obter_documento(db["municipios"], id)
+
+    db["municipios"].update_one(
+        {"_id": documento["_id"]},
+        {
+            "$set": {
+                "nome": payload.nome,
+                "atualizado_em": agora(),
+            }
+        },
+    )
+
+    atualizado = db["municipios"].find_one({"_id": documento["_id"]})
+    return converter_resposta(MunicipioResponse, atualizado)
+
+
+@router.delete("/municipios/{id}", status_code=status.HTTP_204_NO_CONTENT)
+def excluir_municipio(id: str):
+    documento = obter_documento(db["municipios"], id)
+    codigo = documento["codigo_ibge"]
+
+    possui_taxas = db["taxas_tdi"].count_documents({
+        "municipio_codigo_ibge": codigo
+    })
+
+    if possui_taxas:
+        raise HTTPException(
+            status_code=409,
+            detail="Não é possível excluir um município que possui taxas TDI.",
+        )
+
+    possui_comparativos = db["comparativos"].count_documents({
+        "municipios_codigos": codigo
+    })
+
+    if possui_comparativos:
+        raise HTTPException(
+            status_code=409,
+            detail="Não é possível excluir um município usado em comparativos.",
+        )
+
+    db["municipios"].delete_one({"_id": documento["_id"]})
+
+    recalcular_contadores_uf(documento["uf_codigo_ibge"])
+    recalcular_contadores_regiao(
+        int(documento["uf_codigo_ibge"][0])
+    )
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
