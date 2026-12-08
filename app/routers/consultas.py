@@ -1,4 +1,5 @@
 import re
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -27,6 +28,10 @@ CAMPOS_INDICADOR = {
 }
 
 RegiaoNome = Literal["Norte", "Nordeste", "Sudeste", "Sul", "Centro-Oeste"]
+
+FUSO_BRASILIA = timezone(timedelta(hours=-3))
+
+CampoData = Literal["criado_em", "atualizado_em"]
 
 
 class ResultadoTaxa(BaseModel):
@@ -152,6 +157,45 @@ def montar_filtro_comparativos(
         condicoes.append({"municipios_codigos": municipio_codigo})
 
     return {"$and": condicoes} if condicoes else {}
+
+
+def montar_intervalo_datas(
+    data_inicial: date | None,
+    data_final: date | None,
+) -> dict:
+    """
+    Monta o critério com $gte e $lte. As duas datas são inclusivas:
+    a inicial vale desde 00:00 e a final até 23:59:59.999.
+    """
+    if data_inicial is None and data_final is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Informe data_inicial, data_final ou as duas.",
+        )
+
+    if (
+        data_inicial is not None
+        and data_final is not None
+        and data_inicial > data_final
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A data inicial não pode ser maior que a data final.",
+        )
+
+    criterio = {}
+
+    if data_inicial is not None:
+        criterio["$gte"] = datetime.combine(
+            data_inicial, time.min, tzinfo=FUSO_BRASILIA
+        )
+
+    if data_final is not None:
+        criterio["$lte"] = datetime.combine(
+            data_final, time(23, 59, 59, 999000), tzinfo=FUSO_BRASILIA
+        )
+
+    return criterio
 
 
 def obter_valor(documento: dict, campo: str):
@@ -335,6 +379,40 @@ def buscar_comparativos(
     )
 
     documentos = db["comparativos"].find(filtro).limit(limite)
+
+    return [
+        converter_resposta(ComparativoResponse, documento)
+        for documento in documentos
+    ]
+
+
+@router.get("/comparativos/por-data", response_model=list[ComparativoResponse])
+def buscar_comparativos_por_data(
+    data_inicial: date | None = Query(
+        default=None,
+        description="Início do intervalo, inclusive (AAAA-MM-DD)",
+    ),
+    data_final: date | None = Query(
+        default=None,
+        description="Fim do intervalo, inclusive (AAAA-MM-DD)",
+    ),
+    campo: CampoData = "criado_em",
+    limite: int = Query(default=50, ge=1, le=500),
+):
+    """
+    Comparativos criados (ou atualizados) dentro de um intervalo de datas,
+    com $gte e $lte. As datas são do horário de Brasília (UTC-3);
+    o banco guarda em UTC. O mais recente vem primeiro.
+    A data da aplicação é criado_em; ano_referencia não é data.
+    """
+    criterio = montar_intervalo_datas(data_inicial, data_final)
+
+    documentos = (
+        db["comparativos"]
+        .find({campo: criterio})
+        .sort(campo, -1)
+        .limit(limite)
+    )
 
     return [
         converter_resposta(ComparativoResponse, documento)
