@@ -13,6 +13,7 @@ from app.routers.taxas_comparativos import (
 )
 from app.routers.consultas import router as consultas_router
 from app.routers.agregacoes import router as agregacoes_router
+from app.routers.relacionamentos import router as relacionamentos_router
 
 configurar_logging()
 logger = obter_logger("api")
@@ -34,6 +35,7 @@ app.include_router(router_taxas)
 app.include_router(router_comparativos)
 app.include_router(consultas_router)
 app.include_router(agregacoes_router)
+app.include_router(relacionamentos_router)
 
 @app.middleware("http")
 async def registrar_requisicoes(request: Request, call_next):
