@@ -276,18 +276,6 @@ def criar_regiao(payload: RegiaoCreate):
     return converter_resposta(RegiaoResponse, criado)
 
 
-@router.get("/regioes", response_model=list[RegiaoResponse])
-def listar_regioes(
-    limite: int = Query(default=100, ge=1, le=1000),
-):
-    documentos = db["regioes"].find().limit(limite)
-
-    return [
-        converter_resposta(RegiaoResponse, documento)
-        for documento in documentos
-    ]
-
-
 @router.get("/regioes/{id}", response_model=RegiaoResponse)
 def buscar_regiao(id: str):
     documento = obter_documento(db["regioes"], id)

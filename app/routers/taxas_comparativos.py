@@ -1,8 +1,8 @@
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import Field, ValidationError, model_validator
 from pymongo.errors import BulkWriteError, DuplicateKeyError
-from typing import Literal
 
 from app.database import db
 from app.models.schemas import (
@@ -26,18 +26,18 @@ from app.routers.principais import (
     recalcular_contadores_uf,
 )
 
-
 router_taxas = APIRouter(prefix="/taxas-tdi", tags=["taxas_tdi"])
 router_comparativos = APIRouter(prefix="/comparativos", tags=["comparativos"])
+
+
 class TaxasLote(ModeloBase):
     taxas: list[TaxaTDICreate] = Field(min_length=1, max_length=1000)
+
 
 class TaxaTDIPatch(ModeloBase):
     ensino_fundamental: EnsinoFundamental | None = None
     ensino_medio: EnsinoMedio | None = None
     fonte: FonteTDI | None = None
-
-
 
     @model_validator(mode="after")
     def validar_patch(self):
@@ -48,6 +48,7 @@ class TaxaTDIPatch(ModeloBase):
             raise ValueError("Os campos informados não podem ser nulos.")
 
         return self
+
 
 class ComparativoPatch(ModeloBase):
     nome: str | None = Field(default=None, min_length=2, max_length=120)
@@ -82,8 +83,11 @@ CAMPOS_EDITAVEIS_COMPARATIVO = (
 )
 
 
+def validar_comparativo_completo(dados: dict) -> ComparativoCreate:
+    return ComparativoCreate.model_validate(dados)
+
+
 def chave_taxa(taxa: TaxaTDICreate) -> tuple:
-   
     return (
         taxa.municipio_codigo_ibge,
         taxa.ano_referencia,
@@ -93,7 +97,6 @@ def chave_taxa(taxa: TaxaTDICreate) -> tuple:
 
 
 def montar_documento_taxa(taxa: TaxaTDICreate) -> dict:
-    
     documento = taxa.model_dump(exclude_none=True)
 
     momento = agora()
@@ -113,6 +116,7 @@ def validar_municipio_existe(codigo: int):
         )
 
     return municipio
+
 
 def validar_municipios_existem(codigos: list[int]):
     """Rejeita a requisição se algum código IBGE não existir em municipios."""
@@ -151,7 +155,6 @@ def recalcular_contadores_municipio(codigo: int):
 
 
 def atualizar_contadores(codigos_municipios):
-   
     ufs_afetadas = set()
     regioes_afetadas = set()
 
@@ -196,6 +199,7 @@ def criar_taxa(payload: TaxaTDICreate):
     criado = db["taxas_tdi"].find_one({"_id": resultado.inserted_id})
     return converter_resposta(TaxaTDIResponse, criado)
 
+
 @router_taxas.post("/lote", status_code=status.HTTP_201_CREATED)
 def criar_taxas_em_lote(payload: TaxasLote):
     chaves = [chave_taxa(taxa) for taxa in payload.taxas]
@@ -229,6 +233,7 @@ def criar_taxas_em_lote(payload: TaxasLote):
     atualizar_contadores(codigos)
 
     return {"inseridas": len(resultado.inserted_ids)}
+
 
 @router_taxas.get(
     "",
@@ -279,6 +284,7 @@ def listar_taxas(
         converter_resposta(TaxaTDIResponse, documento)
         for documento in documentos
     ]
+
 
 @router_taxas.get(
     "/{id}",
@@ -342,7 +348,6 @@ def atualizar_taxa(id: str, payload: TaxaTDIPatch):
 
     alteracoes = {}
 
-    # Atualiza só os subcampos informados, sem apagar os demais.
     if payload.ensino_fundamental is not None:
         for campo, valor in payload.ensino_fundamental.model_dump(
             exclude_none=True
@@ -373,6 +378,7 @@ def atualizar_taxa(id: str, payload: TaxaTDIPatch):
 
     atualizado = db["taxas_tdi"].find_one({"_id": documento["_id"]})
     return converter_resposta(TaxaTDIResponse, atualizado)
+
 
 @router_taxas.delete("/lote")
 def excluir_taxas_em_lote(
@@ -406,7 +412,6 @@ def excluir_taxa(id: str):
     atualizar_contadores({documento["municipio_codigo_ibge"]})
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
 
 
 @router_comparativos.post(
@@ -458,6 +463,7 @@ def buscar_comparativo(id: str):
     documento = obter_documento(db["comparativos"], id)
     return converter_resposta(ComparativoResponse, documento)
 
+
 @router_comparativos.put("/{id}", response_model=ComparativoResponse)
 def substituir_comparativo(id: str, payload: ComparativoCreate):
     documento = obter_documento(db["comparativos"], id)
@@ -483,15 +489,20 @@ def substituir_comparativo(id: str, payload: ComparativoCreate):
 def atualizar_comparativo(id: str, payload: ComparativoPatch):
     documento = obter_documento(db["comparativos"], id)
 
-    # Combina os dados atuais com as alterações e valida o conjunto,
-    # para pegar casos como mudar só o ano_fim para antes do ano_inicio.
     combinado = {
         campo: documento[campo]
         for campo in CAMPOS_EDITAVEIS_COMPARATIVO
     }
     combinado.update(payload.model_dump(exclude_unset=True))
 
-    validado = validar_comparativo_completo(combinado)
+    try:
+        validado = validar_comparativo_completo(combinado)
+    except ValidationError as erro:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=erro.errors(),
+        )
+
     validar_municipios_existem(validado.municipios_codigos)
 
     novos = {
