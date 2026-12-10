@@ -15,6 +15,7 @@ from app.routers.consultas import router as consultas_router
 from app.routers.agregacoes import router as agregacoes_router
 from app.routers.relacionamentos import router as relacionamentos_router
 from app.routers.estatisticas import router as estatisticas_router
+from app.routers.analises import router as analises_router
 
 configurar_logging()
 logger = obter_logger("api")
@@ -38,6 +39,8 @@ app.include_router(consultas_router)
 app.include_router(agregacoes_router)
 app.include_router(relacionamentos_router)
 app.include_router(estatisticas_router)
+app.include_router(analises_router)
+
 
 @app.middleware("http")
 async def registrar_requisicoes(request: Request, call_next):
